@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="16" height="16" version="1.1" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg">
+  <g fill="#bebebe">
+    <mask id="groove">
+      <rect x="0" y="0" width="16" height="16" fill="#fff"/>
+      <rect x="7.5" y="4.6" width="1" height="6.5" fill="#000"/>
+    </mask>
+    <g mask="url(#groove)">
+      <circle cx="5" cy="4.6" r="2.6"/>
+      <circle cx="11" cy="4.6" r="2.6"/>
+      <ellipse cx="8" cy="8" rx="5.6" ry="4"/>
+      <rect x="6.6" y="10.6" width="2.8" height="2.6" rx="1.2"/>
+    </g>
+  </g>
+</svg>

@@ -26,6 +26,25 @@ async function main() {
   assertEqual(normalized.spending.monthlySpend, 12.5, 'spending mapped from minor units');
   assertEqual(normalized.spending.monthlyCap, 50, 'spending cap mapped from minor units');
   assertEqual(normalized.spending.prepaidBalance, 20, 'spending balance mapped from minor units');
+  assertEqual(normalized.spending.disabledReason, null, 'no disabled reason when absent');
+  assertEqual(normalized.session.active, false, 'session not marked active without a matching limits[] entry');
+  assertEqual(normalized.weekly.active, false, 'weekly not marked active without a matching limits[] entry');
+
+  let withLimitsAndDisabled = normalizeUsageResponse({
+    five_hour: { utilization: 10, resets_at: null },
+    seven_day: { utilization: 60, resets_at: null },
+    limits: [
+      { group: 'session', is_active: false },
+      { group: 'weekly', is_active: true },
+    ],
+    spend: {
+      used: { amount_minor: 2000, exponent: 2 },
+      disabled_reason: 'org_level_disabled_until',
+    },
+  });
+  assertEqual(withLimitsAndDisabled.session.active, false, 'session active flag read from limits[]');
+  assertEqual(withLimitsAndDisabled.weekly.active, true, 'weekly active flag read from limits[]');
+  assertEqual(withLimitsAndDisabled.spending.disabledReason, 'org_level_disabled_until', 'spend disabled reason mapped');
 
   let minimal = normalizeUsageResponse({});
   assertEqual(minimal.session, undefined, 'missing session omitted, not crashed');
@@ -85,6 +104,26 @@ async function main() {
   assertEqual(result.session.percent, 7, 'fetched and normalized');
   assertTrue(written !== null, 'cache written after successful fetch');
   assertEqual(written.session.percent, 7, 'written cache matches result');
+
+  // fetchUsage: plan tier from credentials is threaded into the result and cached
+  let writtenWithPlan = null;
+  result = await fetchUsage({
+    now: 1000,
+    cacheTtlMs: 60000,
+    credentialsPath: '/unused',
+    lockPath: '/unused',
+    httpClient: {
+      get: async () => ({
+        status: 200,
+        body: JSON.stringify({ five_hour: { utilization: 3, resets_at: null } }),
+      }),
+    },
+    readCacheFn: () => null,
+    writeCacheFn: (path, data) => { writtenWithPlan = data; },
+    getValidCredentialsFn: async () => ({ credentials: { accessToken: 'x', subscriptionType: 'pro' }, error: null }),
+  });
+  assertEqual(result.plan, 'pro', 'plan tier threaded from credentials into the result');
+  assertEqual(writtenWithPlan.plan, 'pro', 'plan tier persisted in the cache');
 
   // fetchUsage: network error falls back to stale cache
   result = await fetchUsage({

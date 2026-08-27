@@ -7,14 +7,33 @@ function parseIso(s) {
   return s ? Date.parse(s) : null;
 }
 
+function activeFlagsByGroup(json) {
+  const byGroup = {};
+  if (Array.isArray(json.limits)) {
+    for (const l of json.limits) {
+      if (l && l.group) byGroup[l.group] = Boolean(l.is_active);
+    }
+  }
+  return byGroup;
+}
+
 function normalizeUsageResponse(json) {
   const result = { ok: true, stale: false };
+  const active = activeFlagsByGroup(json);
 
   if (json.five_hour) {
-    result.session = { percent: json.five_hour.utilization, resetAt: parseIso(json.five_hour.resets_at) };
+    result.session = {
+      percent: json.five_hour.utilization,
+      resetAt: parseIso(json.five_hour.resets_at),
+      active: Boolean(active.session),
+    };
   }
   if (json.seven_day) {
-    result.weekly = { percent: json.seven_day.utilization, resetAt: parseIso(json.seven_day.resets_at) };
+    result.weekly = {
+      percent: json.seven_day.utilization,
+      resetAt: parseIso(json.seven_day.resets_at),
+      active: Boolean(active.weekly),
+    };
   }
 
   const perModel = [];
@@ -40,6 +59,7 @@ function normalizeUsageResponse(json) {
       monthlySpend: toAmount(json.spend.used),
       monthlyCap: toAmount(json.spend.limit),
       prepaidBalance: toAmount(json.spend.balance),
+      disabledReason: json.spend.disabled_reason || null,
     };
   }
 
@@ -89,6 +109,7 @@ async function fetchUsage(deps) {
       const json = JSON.parse(res.body);
       const result = normalizeUsageResponse(json);
       if (result.ok) {
+        if (credentials.subscriptionType) result.plan = credentials.subscriptionType;
         writeCacheFn(cachePath, result, now);
       }
       return result;
