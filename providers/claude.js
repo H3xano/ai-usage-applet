@@ -1,5 +1,5 @@
-import { readCache, writeCache } from '../lib/cache.js';
-import { getValidCredentials } from '../lib/credentials.js';
+const { readCache, writeCache } = require('./lib/cache');
+const { getValidCredentials } = require('./lib/credentials');
 
 const USAGE_ENDPOINT = 'https://api.anthropic.com/api/oauth/usage';
 
@@ -7,7 +7,7 @@ function parseIso(s) {
   return s ? Date.parse(s) : null;
 }
 
-export function normalizeUsageResponse(json) {
+function normalizeUsageResponse(json) {
   const result = { ok: true, stale: false };
 
   if (json.five_hour) {
@@ -29,18 +29,24 @@ export function normalizeUsageResponse(json) {
   }
   if (perModel.length) result.perModel = perModel;
 
-  if (json.extra_usage) {
+  // The real endpoint reports spend via a top-level "spend" object with
+  // amounts in minor currency units (e.g. cents), not the "extra_usage.
+  // monthly_spend_usd"-shaped fields originally assumed from a third-party
+  // tool's description.
+  if (json.spend && json.spend.used) {
+    const toAmount = (m) =>
+      m && typeof m.amount_minor === 'number' ? m.amount_minor / Math.pow(10, m.exponent ?? 2) : null;
     result.spending = {
-      monthlySpend: json.extra_usage.monthly_spend_usd,
-      prepaidBalance: json.extra_usage.prepaid_balance_usd,
-      monthlyCap: json.extra_usage.monthly_cap_usd,
+      monthlySpend: toAmount(json.spend.used),
+      monthlyCap: toAmount(json.spend.limit),
+      prepaidBalance: toAmount(json.spend.balance),
     };
   }
 
   const hasRecognizedField =
     Boolean(json.five_hour) ||
     Boolean(json.seven_day) ||
-    Boolean(json.extra_usage) ||
+    Boolean(json.spend) ||
     Object.keys(json).some((key) => key.startsWith('seven_day_') && key !== 'seven_day');
   if (!hasRecognizedField) {
     return { ok: false, stale: false, error: 'unexpected_response' };
@@ -49,7 +55,7 @@ export function normalizeUsageResponse(json) {
   return result;
 }
 
-export async function fetchUsage(deps) {
+async function fetchUsage(deps) {
   const {
     credentialsPath,
     lockPath,
@@ -76,7 +82,7 @@ export async function fetchUsage(deps) {
     }
 
     try {
-      const res = await httpClient.get(USAGE_ENDPOINT, { Authorization: `Bearer ${credentials.access_token}` });
+      const res = await httpClient.get(USAGE_ENDPOINT, { Authorization: `Bearer ${credentials.accessToken}` });
       if (res.status < 200 || res.status >= 300) {
         throw new Error(`usage request failed: ${res.status}`);
       }
@@ -95,4 +101,6 @@ export async function fetchUsage(deps) {
   }
 }
 
-export const provider = { id: 'claude', label: 'Claude', fetchUsage };
+const provider = { id: 'claude', label: 'Claude', fetchUsage };
+
+module.exports = { normalizeUsageResponse, fetchUsage, provider };
