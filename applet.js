@@ -13,14 +13,33 @@ const { createHttpClient } = require('./lib/http');
 const CACHE_DIR = GLib.build_filenamev([GLib.get_home_dir(), '.cache', 'ai-usage-applet']);
 const CREDENTIALS_PATH = GLib.build_filenamev([GLib.get_home_dir(), '.claude', '.credentials.json']);
 const LOCK_PATH = GLib.build_filenamev([CACHE_DIR, 'refresh.lock']);
+const ICON_PATH = GLib.build_filenamev([__dirname, 'icons', 'brain-symbolic.svg']);
 
 const PROVIDERS = [provider];
+
+const BAR_WIDTH_PX = 220;
+const SEVERITY_COLOR = {
+  warning: colorForPercent(75),
+  critical: colorForPercent(90),
+};
+
+const PLAN_LABEL = {
+  pro: 'Pro',
+  max: 'Max',
+  team: 'Team',
+  enterprise: 'Enterprise',
+  free: 'Free',
+};
+
+function titleCase(s) {
+  return s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
 
 class AiUsageApplet extends Applet.TextIconApplet {
   constructor(orientation, panelHeight, instanceId) {
     super(orientation, panelHeight, instanceId);
 
-    this.set_applet_icon_symbolic_name('network-transmit-receive-symbolic');
+    this.set_applet_icon_symbolic_path(ICON_PATH);
     this.set_applet_label('–');
 
     this.httpClient = createHttpClient(Soup);
@@ -41,19 +60,12 @@ class AiUsageApplet extends Applet.TextIconApplet {
     }
 
     // Kick off the first poll and the recurring timer unconditionally, before
-    // wiring up settings. If the settings API below throws (its exact
-    // signature is unverified against a live Cinnamon session — see NOTE),
-    // the applet still polls at the default interval instead of polling once
-    // and freezing forever.
+    // wiring up settings. If the settings API below throws, the applet still
+    // polls at the default interval instead of polling once and freezing
+    // forever.
     this._poll().catch((e) => global.logError('ai-usage-applet: initial poll failed: ' + e));
     this._restartTimer();
 
-    // Bind the "poll-interval" setting from settings-schema.json to this._pollSeconds.
-    // NOTE: bindProperty's exact signature (argument order, whether a callback and/or a
-    // pspec-like final arg is required) is inferred from the conventional Cinnamon
-    // AppletSettings pattern and has NOT been verified against a live Cinnamon session.
-    // If it throws, we log and fall back to the default 300s poll interval rather than
-    // letting the exception propagate out of the constructor.
     try {
       this.settings = new Settings.AppletSettings(this, 'ai-usage@local', instanceId);
       this.settings.bindProperty(
@@ -106,13 +118,7 @@ class AiUsageApplet extends Applet.TextIconApplet {
     this.set_applet_label(formatPanelText(claudeResult, now));
 
     const severity = worstSeverity(this._lastResults);
-    this.set_applet_icon_symbolic_name(
-      severity === 'critical'
-        ? 'dialog-warning-symbolic'
-        : severity === 'warning'
-          ? 'dialog-information-symbolic'
-          : 'network-transmit-receive-symbolic'
-    );
+    this._applet_label.style = SEVERITY_COLOR[severity] ? `color: ${SEVERITY_COLOR[severity]};` : '';
 
     // Rebuilding the menu (removeAll + re-adding items) tears down and
     // recreates the widget tree PopupMenu is currently laying out. Doing
@@ -130,7 +136,8 @@ class AiUsageApplet extends Applet.TextIconApplet {
         this._renderProviderSection(p, this._lastResults[i], now);
       });
 
-      const refreshItem = new PopupMenu.PopupMenuItem('Refresh now');
+      this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+      const refreshItem = new PopupMenu.PopupMenuItem('⟳  Refresh now');
       refreshItem.connect('activate', () => {
         this._poll(true).catch((e) => global.logError('ai-usage-applet: manual refresh failed: ' + e));
       });
@@ -140,62 +147,112 @@ class AiUsageApplet extends Applet.TextIconApplet {
   }
 
   _renderProviderSection(p, result, now) {
-    const header = new PopupMenu.PopupMenuItem(p.label, { reactive: false });
-    this.menu.addMenuItem(header);
+    const planText = result && result.plan ? PLAN_LABEL[result.plan] || titleCase(result.plan) : null;
+    this._addHeaderRow(p.label, planText);
 
     if (!result || !result.ok) {
       const reason = (result && result.error) || 'not_connected';
-      const item = new PopupMenu.PopupMenuItem(`Unavailable: ${reason}`, { reactive: false });
-      this.menu.addMenuItem(item);
+      this._addTextRow(`Unavailable: ${titleCase(reason)}`, 'color: #999;');
       return;
     }
 
     if (result.stale) {
       const staleText = result.error
-        ? `Stale data: last refresh failed (${result.error})`
+        ? `Stale data: last refresh failed (${titleCase(result.error)})`
         : '(showing cached data)';
-      const staleItem = new PopupMenu.PopupMenuItem(staleText, { reactive: false });
-      this.menu.addMenuItem(staleItem);
+      this._addTextRow(staleText, 'color: #cc9c4a; font-size: 0.9em;');
     }
 
     this._addGauge('Session', result.session, now);
     this._addGauge('Weekly', result.weekly, now);
-    (result.perModel || []).forEach((m) => this._addGauge(m.name, m, now));
+    (result.perModel || []).forEach((m) => this._addGauge(titleCase(m.name), m, now));
 
     if (result.spending) {
-      const s = result.spending;
-      const text = `Spend: $${s.monthlySpend ?? '?'} / cap $${s.monthlyCap ?? '?'} (balance $${s.prepaidBalance ?? '?'})`;
-      this.menu.addMenuItem(new PopupMenu.PopupMenuItem(text, { reactive: false }));
+      this._addSpendBlock(result.spending);
     }
+  }
+
+  _addHeaderRow(label, planText) {
+    const box = new St.BoxLayout({ vertical: false, style: 'spacing: 6px; padding: 4px 6px 2px 6px;' });
+    const sparkle = new St.Label({ text: '✦', style: 'font-size: 1.05em; color: #d9a441;' });
+    const name = new St.Label({
+      text: label,
+      x_expand: true,
+      style: 'font-weight: bold; font-size: 1.05em;',
+    });
+    box.add(sparkle);
+    box.add(name);
+    if (planText) {
+      box.add(new St.Label({ text: planText, style: 'color: #999; font-size: 0.9em;' }));
+    }
+    const item = new PopupMenu.PopupBaseMenuItem({ reactive: false });
+    item.addActor(box);
+    this.menu.addMenuItem(item);
+  }
+
+  _addTextRow(text, style) {
+    const label = new St.Label({ text, style: `padding: 2px 6px; ${style || ''}` });
+    const item = new PopupMenu.PopupBaseMenuItem({ reactive: false });
+    item.addActor(label);
+    this.menu.addMenuItem(item);
+  }
+
+  _addBarRow(pct, color) {
+    const clamped = Math.max(0, Math.min(100, pct));
+    const fgWidth = Math.round((clamped / 100) * BAR_WIDTH_PX);
+    const barBg = new St.Bin({
+      style: `width: ${BAR_WIDTH_PX}px; height: 7px; border-radius: 4px; background-color: rgba(128,128,128,0.25); margin: 2px 6px 6px 6px;`,
+      x_fill: false,
+      x_align: St.Align.START,
+    });
+    const barFg = new St.Bin({
+      style: `width: ${fgWidth}px; height: 7px; border-radius: 4px; background-color: ${color};`,
+    });
+    barBg.set_child(barFg);
+    const item = new PopupMenu.PopupBaseMenuItem({ reactive: false });
+    item.addActor(barBg);
+    this.menu.addMenuItem(item);
   }
 
   _addGauge(label, gauge, now) {
     if (!gauge) return;
-    const box = new St.BoxLayout({ vertical: false, style_class: 'ai-usage-gauge-row' });
-
-    const barBg = new St.Bin({
-      style: 'width: 100px; height: 8px; background-color: #555;',
-      x_fill: false,
-      x_align: St.Align.START,
-    });
     const pct = Math.max(0, Math.min(100, gauge.percent));
     const roundedPct = Math.round(pct);
-    const barFg = new St.Bin({
-      style: `width: ${roundedPct}px; height: 8px; background-color: ${colorForPercent(pct)};`,
-    });
-    barBg.set_child(barFg);
-
     const countdown = formatCountdown(gauge.resetAt, now);
-    const text = new St.Label({
-      text: `${label}: ${roundedPct}%${countdown ? ' · ' + countdown : ''}`,
-    });
 
-    box.add(text);
-    box.add(barBg);
-
+    const row = new St.BoxLayout({ vertical: false, style: 'spacing: 6px; padding: 0 6px;' });
+    row.add(new St.Label({ text: label, x_expand: true, style: 'font-weight: 600;' }));
+    const valueText = `${roundedPct}%${countdown ? ' · resets ' + countdown : ''}${gauge.active ? '  (binding)' : ''}`;
+    row.add(new St.Label({ text: valueText, style: 'color: #b0b0b0; font-size: 0.92em;' }));
     const item = new PopupMenu.PopupBaseMenuItem({ reactive: false });
-    item.addActor(box);
+    item.addActor(row);
     this.menu.addMenuItem(item);
+
+    this._addBarRow(pct, colorForPercent(pct));
+  }
+
+  _addSpendBlock(s) {
+    const row = new St.BoxLayout({ vertical: false, style: 'spacing: 6px; padding: 0 6px;' });
+    row.add(new St.Label({ text: 'Spend', x_expand: true, style: 'font-weight: 600;' }));
+    const spend = s.monthlySpend ?? '?';
+    const cap = s.monthlyCap ?? '?';
+    const balanceText = s.prepaidBalance != null ? ` · balance $${s.prepaidBalance}` : '';
+    row.add(
+      new St.Label({
+        text: `$${spend} / $${cap} cap${balanceText}`,
+        style: 'color: #b0b0b0; font-size: 0.92em;',
+      })
+    );
+    const item = new PopupMenu.PopupBaseMenuItem({ reactive: false });
+    item.addActor(row);
+    this.menu.addMenuItem(item);
+
+    const pct = s.monthlyCap ? Math.min(100, ((s.monthlySpend ?? 0) / s.monthlyCap) * 100) : 0;
+    this._addBarRow(pct, colorForPercent(pct));
+
+    if (s.disabledReason) {
+      this._addTextRow(`⚠ Spending paused (${titleCase(s.disabledReason)})`, 'color: #cc9c4a; font-size: 0.88em;');
+    }
   }
 
   on_applet_clicked() {
