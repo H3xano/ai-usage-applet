@@ -1,4 +1,5 @@
 import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
 import { assertEqual, assertTrue } from '../_assert.js';
 import {
   needsRefresh,
@@ -25,6 +26,20 @@ assertEqual(
   { access_token: 'a', refresh_token: 'r', expires_at: 123 },
   'round trips'
 );
+
+// corrupted/non-JSON file returns null instead of throwing
+const corruptPath = GLib.build_filenamev([
+  GLib.get_tmp_dir(),
+  `ai-usage-applet-creds-corrupt-test-${GLib.random_int()}.json`,
+]);
+Gio.File.new_for_path(corruptPath).replace_contents(
+  'not json',
+  null,
+  false,
+  Gio.FileCreateFlags.REPLACE_DESTINATION,
+  null
+);
+assertEqual(readCredentials(corruptPath), null, 'corrupted file returns null instead of throwing');
 
 // refreshCredentials with a fake http client
 const fakeHttp = {
