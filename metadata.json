@@ -1,8 +1,10 @@
 {
-  "uuid": "ai-usage@local",
+  "uuid": "ai-usage@h3xano",
   "name": "AI Usage",
-  "description": "Shows Claude account usage limits in the panel",
-  "icon": "network-transmit-receive-symbolic",
-  "version": "1.0",
-  "settings-provider": "cinnamon"
+  "description": "Shows Claude account usage limits (session, weekly, per-model, extra usage) in the panel",
+  "version": "1.1.0",
+  "cinnamon-version": ["5.4", "6.0", "6.2", "6.4", "6.6"],
+  "author": "h3xano",
+  "max-instances": 1,
+  "icon": "ai-usage"
 }
