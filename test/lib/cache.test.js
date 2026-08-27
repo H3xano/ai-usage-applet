@@ -1,4 +1,5 @@
 import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
 import { assertEqual, assertTrue } from '../_assert.js';
 import { readCache, writeCache } from '../../lib/cache.js';
 
@@ -17,5 +18,19 @@ assertEqual(result.stale, false, 'fresh within TTL');
 
 result = readCache(path, 60000, 1000 + 61000);
 assertEqual(result.stale, true, 'stale past TTL');
+
+// C3: schema-mismatched (but validly-parsed) JSON is treated as absent, not permanently fresh
+const badSchemaPath = GLib.build_filenamev([
+  GLib.get_tmp_dir(),
+  `ai-usage-applet-cache-badschema-test-${GLib.random_int()}.json`,
+]);
+Gio.File.new_for_path(badSchemaPath).replace_contents(
+  JSON.stringify({ foo: 1 }),
+  null,
+  false,
+  Gio.FileCreateFlags.REPLACE_DESTINATION,
+  null
+);
+assertEqual(readCache(badSchemaPath, 60000, 1000), null, 'schema-mismatched cache file returns null');
 
 print('PASS');
