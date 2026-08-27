@@ -1,0 +1,10 @@
+{
+  "poll-interval": {
+    "type": "spinbutton",
+    "default": 300,
+    "min": 60,
+    "max": 3600,
+    "units": "seconds",
+    "description": "How often to refresh usage stats"
+  }
+}
