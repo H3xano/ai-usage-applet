@@ -5,11 +5,10 @@ const St = imports.gi.St;
 const Soup = imports.gi.Soup;
 const GLib = imports.gi.GLib;
 
-const Me = imports.ui.appletManager.applets['ai-usage@local'];
-const { provider } = Me.providers.claude;
-const { formatPanelText, worstSeverity, formatCountdown } = Me.lib.format;
-const { colorForPercent } = Me.lib.theme;
-const { createHttpClient } = Me.lib.http;
+const { provider } = require('./providers/claude');
+const { formatPanelText, worstSeverity, formatCountdown } = require('./lib/format');
+const { colorForPercent } = require('./lib/theme');
+const { createHttpClient } = require('./lib/http');
 
 const CACHE_DIR = GLib.build_filenamev([GLib.get_home_dir(), '.cache', 'ai-usage-applet']);
 const CREDENTIALS_PATH = GLib.build_filenamev([GLib.get_home_dir(), '.claude', '.credentials.json']);
@@ -25,8 +24,8 @@ class AiUsageApplet extends Applet.TextIconApplet {
     this.set_applet_label('–');
 
     this.httpClient = createHttpClient(Soup);
-    this.menu = new PopupMenu.PopupMenu(this.actor, orientation);
     this.menuManager = new PopupMenu.PopupMenuManager(this);
+    this.menu = new Applet.AppletPopupMenu(this, orientation);
     this.menuManager.addMenu(this.menu);
 
     this._pollSeconds = 300;
@@ -115,16 +114,29 @@ class AiUsageApplet extends Applet.TextIconApplet {
           : 'network-transmit-receive-symbolic'
     );
 
-    this.menu.removeAll();
-    PROVIDERS.forEach((p, i) => {
-      this._renderProviderSection(p, this._lastResults[i], now);
-    });
+    // Rebuilding the menu (removeAll + re-adding items) tears down and
+    // recreates the widget tree PopupMenu is currently laying out. Doing
+    // that synchronously from within a menu item's own "activate" handler
+    // (e.g. "Refresh now" triggering a poll that re-renders while the menu
+    // is still mid-click) corrupts Clutter/St's actor tree -- observed live
+    // as repeated "st_widget_get_theme_node called on the widget ... which
+    // is not in the stage" / "clutter_actor_set_child_below_sibling:
+    // assertion 'child->priv->parent == self' failed" errors. Deferring the
+    // rebuild to the next idle tick lets the current event (menu open,
+    // item click) finish unwinding first.
+    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+      this.menu.removeAll();
+      PROVIDERS.forEach((p, i) => {
+        this._renderProviderSection(p, this._lastResults[i], now);
+      });
 
-    const refreshItem = new PopupMenu.PopupMenuItem('Refresh now');
-    refreshItem.connect('activate', () => {
-      this._poll(true).catch((e) => global.logError('ai-usage-applet: manual refresh failed: ' + e));
+      const refreshItem = new PopupMenu.PopupMenuItem('Refresh now');
+      refreshItem.connect('activate', () => {
+        this._poll(true).catch((e) => global.logError('ai-usage-applet: manual refresh failed: ' + e));
+      });
+      this.menu.addMenuItem(refreshItem);
+      return GLib.SOURCE_REMOVE;
     });
-    this.menu.addMenuItem(refreshItem);
   }
 
   _renderProviderSection(p, result, now) {
