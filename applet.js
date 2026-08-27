@@ -5,17 +5,30 @@ const St = imports.gi.St;
 const Soup = imports.gi.Soup;
 const GLib = imports.gi.GLib;
 
-const { provider } = require('./providers/claude');
-const { formatPanelText, worstSeverity, formatCountdown } = require('./lib/format');
+const { provider: claudeProvider } = require('./providers/claude');
+const { provider: antigravityProvider } = require('./providers/antigravity');
+const { runUsage } = require('./lib/agy');
+const {
+  formatPanelText,
+  worstSeverity,
+  formatCountdown,
+  formatRelativeTime,
+  formatTooltip,
+} = require('./lib/format');
 const { colorForPercent } = require('./lib/theme');
 const { createHttpClient } = require('./lib/http');
 
+const UUID = 'ai-usage@h3xano';
 const CACHE_DIR = GLib.build_filenamev([GLib.get_home_dir(), '.cache', 'ai-usage-applet']);
-const CREDENTIALS_PATH = GLib.build_filenamev([GLib.get_home_dir(), '.claude', '.credentials.json']);
+const DEFAULT_CREDENTIALS_PATH = GLib.build_filenamev([GLib.get_home_dir(), '.claude', '.credentials.json']);
 const LOCK_PATH = GLib.build_filenamev([CACHE_DIR, 'refresh.lock']);
-const ICON_PATH = GLib.build_filenamev([__dirname, 'icons', 'brain-symbolic.svg']);
+const THROTTLE_PATH = GLib.build_filenamev([CACHE_DIR, 'last-call.json']);
 
-const PROVIDERS = [provider];
+// Cinnamon appends each xlet's icons/ dir to the GTK icon theme search path,
+// so a bundled "ai-usage-symbolic.svg" resolves by name like any themed icon.
+const ICON_NAME = 'ai-usage';
+
+const ALL_PROVIDERS = { claude: claudeProvider, antigravity: antigravityProvider };
 
 const BAR_WIDTH_PX = 220;
 const SEVERITY_COLOR = {
@@ -39,7 +52,7 @@ class AiUsageApplet extends Applet.TextIconApplet {
   constructor(orientation, panelHeight, instanceId) {
     super(orientation, panelHeight, instanceId);
 
-    this.set_applet_icon_symbolic_path(ICON_PATH);
+    this.set_applet_icon_symbolic_name(ICON_NAME);
     this.set_applet_label('–');
 
     this.httpClient = createHttpClient(Soup);
@@ -48,6 +61,10 @@ class AiUsageApplet extends Applet.TextIconApplet {
     this.menuManager.addMenu(this.menu);
 
     this._pollSeconds = 300;
+    this._credentialsPath = '';
+    this._providerId = 'claude';
+    this._agyPath = '';
+    this._providers = [ALL_PROVIDERS.claude];
     this._lastResults = [];
 
     // Ensure the cache directory exists before the first poll so acquireLock()
@@ -67,7 +84,7 @@ class AiUsageApplet extends Applet.TextIconApplet {
     this._restartTimer();
 
     try {
-      this.settings = new Settings.AppletSettings(this, 'ai-usage@local', instanceId);
+      this.settings = new Settings.AppletSettings(this, UUID, instanceId);
       this.settings.bindProperty(
         Settings.BindingDirection.IN,
         'poll-interval',
@@ -75,9 +92,48 @@ class AiUsageApplet extends Applet.TextIconApplet {
         () => this._restartTimer(),
         null
       );
+      this.settings.bindProperty(
+        Settings.BindingDirection.IN,
+        'credentials-path',
+        '_credentialsPath',
+        () => this._poll(true).catch((e) => global.logError('ai-usage-applet: poll after path change failed: ' + e)),
+        null
+      );
+      this.settings.bindProperty(
+        Settings.BindingDirection.IN,
+        'provider',
+        '_providerId',
+        () => {
+          this._providers = [ALL_PROVIDERS[this._providerId] || ALL_PROVIDERS.claude];
+          this._poll(true).catch((e) =>
+            global.logError('ai-usage-applet: poll after provider change failed: ' + e)
+          );
+        },
+        null
+      );
+      this.settings.bindProperty(
+        Settings.BindingDirection.IN,
+        'agy-path',
+        '_agyPath',
+        () =>
+          this._poll(true).catch((e) =>
+            global.logError('ai-usage-applet: poll after agy-path change failed: ' + e)
+          ),
+        null
+      );
     } catch (e) {
       global.logError('ai-usage-applet: settings binding failed, falling back to default poll interval: ' + e);
       this.settings = null;
+    }
+
+    // bindProperty sets the field but does not fire the callback, so sync the
+    // active provider list from the stored setting. Re-poll only if it isn't
+    // the default 'claude' the initial _poll() above already used.
+    this._providers = [ALL_PROVIDERS[this._providerId] || ALL_PROVIDERS.claude];
+    if (this._providerId !== 'claude') {
+      this._poll(true).catch((e) =>
+        global.logError('ai-usage-applet: initial provider poll failed: ' + e)
+      );
     }
   }
 
@@ -92,19 +148,35 @@ class AiUsageApplet extends Applet.TextIconApplet {
     });
   }
 
+  _depsFor(p, now, force) {
+    const cachePath = GLib.build_filenamev([CACHE_DIR, `usage-${p.id}.json`]);
+    if (p.id === 'antigravity') {
+      return {
+        now,
+        force,
+        cachePath,
+        runUsage: () => runUsage({ agyPath: this._agyPath, timeoutMs: 30000 }),
+      };
+    }
+    const credentialsPath =
+      this._credentialsPath && this._credentialsPath.trim()
+        ? this._credentialsPath.trim()
+        : DEFAULT_CREDENTIALS_PATH;
+    return {
+      credentialsPath,
+      lockPath: LOCK_PATH,
+      throttlePath: THROTTLE_PATH,
+      cachePath,
+      httpClient: this.httpClient,
+      now,
+      force,
+    };
+  }
+
   async _poll(force = false) {
     const now = Date.now();
     const settled = await Promise.allSettled(
-      PROVIDERS.map((p) =>
-        p.fetchUsage({
-          credentialsPath: CREDENTIALS_PATH,
-          lockPath: LOCK_PATH,
-          cachePath: GLib.build_filenamev([CACHE_DIR, `usage-${p.id}.json`]),
-          httpClient: this.httpClient,
-          now,
-          force,
-        })
-      )
+      this._providers.map((p) => p.fetchUsage(this._depsFor(p, now, force)))
     );
     const results = settled.map((s) =>
       s.status === 'fulfilled' ? s.value : { ok: false, stale: false, error: 'network_error' }
@@ -114,11 +186,13 @@ class AiUsageApplet extends Applet.TextIconApplet {
   }
 
   _render(now) {
-    const claudeResult = this._lastResults[0] || null;
-    this.set_applet_label(formatPanelText(claudeResult, now));
+    const result = this._lastResults[0] || null;
+    this.set_applet_label(formatPanelText(result, now));
 
     const severity = worstSeverity(this._lastResults);
     this._applet_label.style = SEVERITY_COLOR[severity] ? `color: ${SEVERITY_COLOR[severity]};` : '';
+
+    this.set_applet_tooltip(formatTooltip(result, now, this._providers[0].label));
 
     // Rebuilding the menu (removeAll + re-adding items) tears down and
     // recreates the widget tree PopupMenu is currently laying out. Doing
@@ -132,7 +206,7 @@ class AiUsageApplet extends Applet.TextIconApplet {
     // item click) finish unwinding first.
     GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
       this.menu.removeAll();
-      PROVIDERS.forEach((p, i) => {
+      this._providers.forEach((p, i) => {
         this._renderProviderSection(p, this._lastResults[i], now);
       });
 
@@ -169,6 +243,11 @@ class AiUsageApplet extends Applet.TextIconApplet {
 
     if (result.spending) {
       this._addSpendBlock(result.spending);
+    }
+
+    const updated = formatRelativeTime(result.fetchedAt, now);
+    if (updated) {
+      this._addTextRow(`Updated ${updated}`, 'color: #888; font-size: 0.85em; padding-top: 2px;');
     }
   }
 
@@ -233,13 +312,12 @@ class AiUsageApplet extends Applet.TextIconApplet {
 
   _addSpendBlock(s) {
     const row = new St.BoxLayout({ vertical: false, style: 'spacing: 6px; padding: 0 6px;' });
-    row.add(new St.Label({ text: 'Spend', x_expand: true, style: 'font-weight: 600;' }));
-    const spend = s.monthlySpend ?? '?';
-    const cap = s.monthlyCap ?? '?';
-    const balanceText = s.prepaidBalance != null ? ` · balance $${s.prepaidBalance}` : '';
+    row.add(new St.Label({ text: 'Extra usage', x_expand: true, style: 'font-weight: 600;' }));
+    const fmt = (n) => (typeof n === 'number' ? n.toFixed(2) : '?');
+    const balanceText = s.prepaidBalance != null ? ` · balance $${fmt(s.prepaidBalance)}` : '';
     row.add(
       new St.Label({
-        text: `$${spend} / $${cap} cap${balanceText}`,
+        text: `$${fmt(s.monthlySpend)} / $${fmt(s.monthlyCap)} cap${balanceText}`,
         style: 'color: #b0b0b0; font-size: 0.92em;',
       })
     );
@@ -250,7 +328,10 @@ class AiUsageApplet extends Applet.TextIconApplet {
     const pct = s.monthlyCap ? Math.min(100, ((s.monthlySpend ?? 0) / s.monthlyCap) * 100) : 0;
     this._addBarRow(pct, colorForPercent(pct));
 
-    if (s.disabledReason) {
+    if (s.enabled === false) {
+      const why = s.disabledReason ? ` (${titleCase(s.disabledReason)})` : '';
+      this._addTextRow(`⚠ Extra usage disabled${why}`, 'color: #cc9c4a; font-size: 0.88em;');
+    } else if (s.disabledReason) {
       this._addTextRow(`⚠ Spending paused (${titleCase(s.disabledReason)})`, 'color: #cc9c4a; font-size: 0.88em;');
     }
   }

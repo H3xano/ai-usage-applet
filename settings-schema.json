@@ -1,4 +1,13 @@
 {
+  "provider": {
+    "type": "combobox",
+    "default": "claude",
+    "description": "Service to show usage for",
+    "options": {
+      "Claude": "claude",
+      "Antigravity (agy CLI)": "antigravity"
+    }
+  },
   "poll-interval": {
     "type": "spinbutton",
     "default": 300,
@@ -7,5 +16,17 @@
     "step": 30,
     "units": "seconds",
     "description": "How often to refresh usage stats"
+  },
+  "credentials-path": {
+    "type": "entry",
+    "default": "",
+    "description": "Custom path to the Claude credentials file",
+    "tooltip": "Leave empty to use ~/.claude/.credentials.json (written by Claude Code). Set this if your credentials live elsewhere."
+  },
+  "agy-path": {
+    "type": "entry",
+    "default": "",
+    "description": "Path to the agy binary (Antigravity provider)",
+    "tooltip": "Leave empty to auto-detect: $PATH, then ~/.local/bin/agy."
   }
 }
