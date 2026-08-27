@@ -1,6 +1,6 @@
 const Applet = imports.ui.applet;
 const PopupMenu = imports.ui.popupMenu;
-const Main = imports.ui.main;
+const Settings = imports.ui.settings;
 const St = imports.gi.St;
 const Soup = imports.gi.Soup;
 const GLib = imports.gi.GLib;
@@ -32,9 +32,31 @@ class AiUsageApplet extends Applet.TextIconApplet {
     this._pollSeconds = 300;
     this._lastResults = [];
 
-    this._poll();
+    // Bind the "poll-interval" setting from settings-schema.json to this._pollSeconds.
+    // NOTE: bindProperty's exact signature (argument order, whether a callback and/or a
+    // pspec-like final arg is required) is inferred from the conventional Cinnamon
+    // AppletSettings pattern and has NOT been verified against a live Cinnamon session —
+    // see the applet-import risk note below for the same category of caveat.
+    this.settings = new Settings.AppletSettings(this, 'ai-usage@local', instanceId);
+    this.settings.bindProperty(
+      Settings.BindingDirection.IN,
+      'poll-interval',
+      '_pollSeconds',
+      () => this._restartTimer(),
+      null
+    );
+
+    this._poll().catch((e) => global.logError('ai-usage-applet: initial poll failed: ' + e));
+    this._restartTimer();
+  }
+
+  _restartTimer() {
+    if (this._timeoutId) {
+      GLib.source_remove(this._timeoutId);
+      this._timeoutId = null;
+    }
     this._timeoutId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, this._pollSeconds, () => {
-      this._poll();
+      this._poll().catch((e) => global.logError('ai-usage-applet: poll failed: ' + e));
       return GLib.SOURCE_CONTINUE;
     });
   }
@@ -75,7 +97,9 @@ class AiUsageApplet extends Applet.TextIconApplet {
     });
 
     const refreshItem = new PopupMenu.PopupMenuItem('Refresh now');
-    refreshItem.connect('activate', () => this._poll());
+    refreshItem.connect('activate', () => {
+      this._poll().catch((e) => global.logError('ai-usage-applet: manual refresh failed: ' + e));
+    });
     this.menu.addMenuItem(refreshItem);
   }
 
