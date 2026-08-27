@@ -7,7 +7,7 @@ const GLib = imports.gi.GLib;
 
 const Me = imports.ui.appletManager.applets['ai-usage@local'];
 const { provider } = Me.providers.claude;
-const { formatPanelText, worstSeverity } = Me.lib.format;
+const { formatPanelText, worstSeverity, formatCountdown } = Me.lib.format;
 const { colorForPercent } = Me.lib.theme;
 const { createHttpClient } = Me.lib.http;
 
@@ -32,22 +32,42 @@ class AiUsageApplet extends Applet.TextIconApplet {
     this._pollSeconds = 300;
     this._lastResults = [];
 
+    // Ensure the cache directory exists before the first poll so acquireLock()
+    // doesn't fail (indistinguishable from "lock held") simply because its
+    // parent directory hasn't been created yet on a fresh install.
+    try {
+      GLib.mkdir_with_parents(CACHE_DIR, 0o700);
+    } catch (e) {
+      global.logError('ai-usage-applet: failed to create cache dir: ' + e);
+    }
+
+    // Kick off the first poll and the recurring timer unconditionally, before
+    // wiring up settings. If the settings API below throws (its exact
+    // signature is unverified against a live Cinnamon session — see NOTE),
+    // the applet still polls at the default interval instead of polling once
+    // and freezing forever.
+    this._poll().catch((e) => global.logError('ai-usage-applet: initial poll failed: ' + e));
+    this._restartTimer();
+
     // Bind the "poll-interval" setting from settings-schema.json to this._pollSeconds.
     // NOTE: bindProperty's exact signature (argument order, whether a callback and/or a
     // pspec-like final arg is required) is inferred from the conventional Cinnamon
-    // AppletSettings pattern and has NOT been verified against a live Cinnamon session —
-    // see the applet-import risk note below for the same category of caveat.
-    this.settings = new Settings.AppletSettings(this, 'ai-usage@local', instanceId);
-    this.settings.bindProperty(
-      Settings.BindingDirection.IN,
-      'poll-interval',
-      '_pollSeconds',
-      () => this._restartTimer(),
-      null
-    );
-
-    this._poll().catch((e) => global.logError('ai-usage-applet: initial poll failed: ' + e));
-    this._restartTimer();
+    // AppletSettings pattern and has NOT been verified against a live Cinnamon session.
+    // If it throws, we log and fall back to the default 300s poll interval rather than
+    // letting the exception propagate out of the constructor.
+    try {
+      this.settings = new Settings.AppletSettings(this, 'ai-usage@local', instanceId);
+      this.settings.bindProperty(
+        Settings.BindingDirection.IN,
+        'poll-interval',
+        '_pollSeconds',
+        () => this._restartTimer(),
+        null
+      );
+    } catch (e) {
+      global.logError('ai-usage-applet: settings binding failed, falling back to default poll interval: ' + e);
+      this.settings = null;
+    }
   }
 
   _restartTimer() {
@@ -61,9 +81,9 @@ class AiUsageApplet extends Applet.TextIconApplet {
     });
   }
 
-  async _poll() {
+  async _poll(force = false) {
     const now = Date.now();
-    const results = await Promise.all(
+    const settled = await Promise.allSettled(
       PROVIDERS.map((p) =>
         p.fetchUsage({
           credentialsPath: CREDENTIALS_PATH,
@@ -71,8 +91,12 @@ class AiUsageApplet extends Applet.TextIconApplet {
           cachePath: GLib.build_filenamev([CACHE_DIR, `usage-${p.id}.json`]),
           httpClient: this.httpClient,
           now,
+          force,
         })
       )
+    );
+    const results = settled.map((s) =>
+      s.status === 'fulfilled' ? s.value : { ok: false, stale: false, error: 'network_error' }
     );
     this._lastResults = results;
     this._render(now);
@@ -98,7 +122,7 @@ class AiUsageApplet extends Applet.TextIconApplet {
 
     const refreshItem = new PopupMenu.PopupMenuItem('Refresh now');
     refreshItem.connect('activate', () => {
-      this._poll().catch((e) => global.logError('ai-usage-applet: manual refresh failed: ' + e));
+      this._poll(true).catch((e) => global.logError('ai-usage-applet: manual refresh failed: ' + e));
     });
     this.menu.addMenuItem(refreshItem);
   }
@@ -115,7 +139,10 @@ class AiUsageApplet extends Applet.TextIconApplet {
     }
 
     if (result.stale) {
-      const staleItem = new PopupMenu.PopupMenuItem('(showing cached data)', { reactive: false });
+      const staleText = result.error
+        ? `Stale data: last refresh failed (${result.error})`
+        : '(showing cached data)';
+      const staleItem = new PopupMenu.PopupMenuItem(staleText, { reactive: false });
       this.menu.addMenuItem(staleItem);
     }
 
@@ -134,14 +161,22 @@ class AiUsageApplet extends Applet.TextIconApplet {
     if (!gauge) return;
     const box = new St.BoxLayout({ vertical: false, style_class: 'ai-usage-gauge-row' });
 
-    const barBg = new St.Bin({ style: 'width: 100px; height: 8px; background-color: #555;' });
+    const barBg = new St.Bin({
+      style: 'width: 100px; height: 8px; background-color: #555;',
+      x_fill: false,
+      x_align: St.Align.START,
+    });
     const pct = Math.max(0, Math.min(100, gauge.percent));
+    const roundedPct = Math.round(pct);
     const barFg = new St.Bin({
-      style: `width: ${pct}px; height: 8px; background-color: ${colorForPercent(pct)};`,
+      style: `width: ${roundedPct}px; height: 8px; background-color: ${colorForPercent(pct)};`,
     });
     barBg.set_child(barFg);
 
-    const text = new St.Label({ text: `${label}: ${Math.round(pct)}%` });
+    const countdown = formatCountdown(gauge.resetAt, now);
+    const text = new St.Label({
+      text: `${label}: ${roundedPct}%${countdown ? ' · ' + countdown : ''}`,
+    });
 
     box.add(text);
     box.add(barBg);
@@ -158,6 +193,13 @@ class AiUsageApplet extends Applet.TextIconApplet {
   on_applet_removed_from_panel() {
     if (this._timeoutId) {
       GLib.source_remove(this._timeoutId);
+      this._timeoutId = null;
+    }
+    if (this.settings) {
+      this.settings.finalize();
+    }
+    if (this.menu) {
+      this.menu.destroy();
     }
   }
 }
