@@ -79,4 +79,40 @@ assertEqual(result.error, null, 'refreshed without error');
 assertEqual(result.credentials.access_token, 'new-a', 'refreshed token returned');
 assertEqual(readCredentials(credPath).access_token, 'new-a', 'refreshed token persisted');
 
+// C2: writeCredentials sets file mode to 0600
+const modePath = GLib.build_filenamev([
+  GLib.get_tmp_dir(),
+  `ai-usage-applet-creds-mode-test-${GLib.random_int()}.json`,
+]);
+writeCredentials(modePath, { access_token: 'a', refresh_token: 'r', expires_at: 123 });
+const mode = Gio.File.new_for_path(modePath)
+  .query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null)
+  .get_attribute_uint32('unix::mode');
+assertEqual(mode & 0o777, 0o600, 'credentials file written with 0600 permissions');
+
+// C1: refreshCredentials rejects a malformed/error response instead of producing NaN credentials
+const errorHttp = {
+  post: async () => ({ status: 400, body: JSON.stringify({ error: 'invalid_grant' }) }),
+};
+let threw = false;
+try {
+  await refreshCredentials({ access_token: 'a', refresh_token: 'r', expires_at: 0 }, errorHttp);
+} catch (e) {
+  threw = true;
+}
+assertTrue(threw, 'refreshCredentials throws on a malformed/error refresh response');
+
+// C1: getValidCredentials on a failed refresh returns refresh_failed and does NOT
+// corrupt the credentials file on disk.
+const protectedPath = GLib.build_filenamev([
+  GLib.get_tmp_dir(),
+  `ai-usage-applet-creds-protected-test-${GLib.random_int()}.json`,
+]);
+const originalCreds = { access_token: 'orig-a', refresh_token: 'orig-r', expires_at: 0 };
+writeCredentials(protectedPath, originalCreds);
+const beforeContents = readCredentials(protectedPath);
+result = await getValidCredentials(protectedPath, lockPath, errorHttp, 0);
+assertEqual(result, { credentials: null, error: 'refresh_failed' }, 'failed refresh reports refresh_failed');
+assertEqual(readCredentials(protectedPath), beforeContents, 'credentials file on disk unchanged after failed refresh');
+
 print('PASS');
