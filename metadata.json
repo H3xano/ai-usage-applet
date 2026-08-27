@@ -1,0 +1,7 @@
+{
+  "uuid": "ai-usage@local",
+  "name": "AI Usage",
+  "description": "Shows Claude account usage limits in the panel",
+  "icon": "network-transmit-receive-symbolic",
+  "version": "1.0"
+}
