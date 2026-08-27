@@ -4,6 +4,7 @@
     "default": 300,
     "min": 60,
     "max": 3600,
+    "step": 30,
     "units": "seconds",
     "description": "How often to refresh usage stats"
   }
