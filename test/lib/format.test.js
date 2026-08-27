@@ -1,5 +1,10 @@
-import { assertEqual } from '../_assert.js';
-import { formatPanelText, formatCountdown, worstSeverity } from '../../lib/format.js';
+const GLib = imports.gi.GLib;
+imports.searchPath.unshift(GLib.build_filenamev([GLib.get_current_dir(), 'test']));
+const { makeRequire } = imports._require_shim;
+const require = makeRequire(GLib.get_current_dir());
+
+const { assertEqual } = require('./test/_assert');
+const { formatPanelText, formatCountdown, worstSeverity } = require('./lib/format');
 
 assertEqual(formatCountdown(null, 0), null, 'no resetAt');
 assertEqual(formatCountdown(0, 1000), null, 'already past');

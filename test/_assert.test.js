@@ -1,4 +1,9 @@
-import { assertEqual, assertTrue } from './_assert.js';
+const GLib = imports.gi.GLib;
+imports.searchPath.unshift(GLib.build_filenamev([GLib.get_current_dir(), 'test']));
+const { makeRequire } = imports._require_shim;
+const require = makeRequire(GLib.get_current_dir());
+
+const { assertEqual, assertTrue } = require('./test/_assert');
 
 assertEqual(1 + 1, 2, 'basic equality');
 assertTrue(true, 'basic truthy');

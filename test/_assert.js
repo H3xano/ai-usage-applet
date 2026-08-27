@@ -1,4 +1,4 @@
-export function assertEqual(actual, expected, message) {
+function assertEqual(actual, expected, message) {
   const a = JSON.stringify(actual);
   const e = JSON.stringify(expected);
   if (a !== e) {
@@ -6,8 +6,10 @@ export function assertEqual(actual, expected, message) {
   }
 }
 
-export function assertTrue(value, message) {
+function assertTrue(value, message) {
   if (!value) {
     throw new Error(message || 'assertTrue failed');
   }
 }
+
+module.exports = { assertEqual, assertTrue };

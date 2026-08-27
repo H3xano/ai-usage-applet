@@ -1,5 +1,10 @@
-import { assertEqual } from '../_assert.js';
-import { colorForPercent } from '../../lib/theme.js';
+const GLib = imports.gi.GLib;
+imports.searchPath.unshift(GLib.build_filenamev([GLib.get_current_dir(), 'test']));
+const { makeRequire } = imports._require_shim;
+const require = makeRequire(GLib.get_current_dir());
+
+const { assertEqual } = require('./test/_assert');
+const { colorForPercent } = require('./lib/theme');
 
 assertEqual(colorForPercent(0), '#43a047', 'green at 0%');
 assertEqual(colorForPercent(50), '#f9c74f', 'yellow at 50%');

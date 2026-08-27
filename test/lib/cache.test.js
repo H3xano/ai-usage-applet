@@ -1,7 +1,11 @@
-import GLib from 'gi://GLib';
-import Gio from 'gi://Gio';
-import { assertEqual, assertTrue } from '../_assert.js';
-import { readCache, writeCache } from '../../lib/cache.js';
+const GLib = imports.gi.GLib;
+const Gio = imports.gi.Gio;
+imports.searchPath.unshift(GLib.build_filenamev([GLib.get_current_dir(), 'test']));
+const { makeRequire } = imports._require_shim;
+const require = makeRequire(GLib.get_current_dir());
+
+const { assertEqual, assertTrue } = require('./test/_assert');
+const { readCache, writeCache } = require('./lib/cache');
 
 const path = GLib.build_filenamev([
   GLib.get_tmp_dir(),
