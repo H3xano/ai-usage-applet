@@ -19,6 +19,7 @@ let result = readCache(path, 60000, 1000);
 assertTrue(result !== null, 'cache found after write');
 assertEqual(result.data, { foo: 'bar' }, 'data round-trips');
 assertEqual(result.stale, false, 'fresh within TTL');
+assertEqual(result.writtenAt, 1000, 'writtenAt is exposed');
 
 result = readCache(path, 60000, 1000 + 61000);
 assertEqual(result.stale, true, 'stale past TTL');

@@ -4,7 +4,13 @@ const { makeRequire } = imports._require_shim;
 const require = makeRequire(GLib.get_current_dir());
 
 const { assertEqual } = require('./test/_assert');
-const { formatPanelText, formatCountdown, worstSeverity } = require('./lib/format');
+const {
+  formatPanelText,
+  formatCountdown,
+  formatRelativeTime,
+  formatTooltip,
+  worstSeverity,
+} = require('./lib/format');
 
 assertEqual(formatCountdown(null, 0), null, 'no resetAt');
 assertEqual(formatCountdown(0, 1000), null, 'already past');
@@ -27,14 +33,44 @@ assertEqual(
 assertEqual(worstSeverity([]), 'normal', 'empty');
 assertEqual(worstSeverity([{ ok: false }]), 'normal', 'not ok ignored');
 assertEqual(
-  worstSeverity([{ ok: true, session: { percent: 50 }, weekly: { percent: 80 } }]),
+  worstSeverity([{ ok: true, session: { percent: 30 }, weekly: { percent: 55 } }]),
   'warning',
-  'worst gauge in weekly'
+  'warning at 50%+'
 );
 assertEqual(
-  worstSeverity([{ ok: true, session: { percent: 95 } }]),
+  worstSeverity([{ ok: true, session: { percent: 82 } }]),
   'critical',
-  'critical threshold'
+  'critical at 80%+'
+);
+assertEqual(
+  worstSeverity([{ ok: true, session: { percent: 40 } }]),
+  'normal',
+  'normal below 50%'
+);
+
+assertEqual(formatRelativeTime(null, 1000), null, 'no timestamp');
+assertEqual(formatRelativeTime(1000, 1000), 'just now', 'same instant');
+assertEqual(formatRelativeTime(0, 3 * 60000), '3m ago', 'minutes');
+assertEqual(formatRelativeTime(0, 2 * 3600000), '2h ago', 'hours');
+assertEqual(formatRelativeTime(0, 25 * 3600000), '1d ago', 'days');
+
+assertEqual(
+  formatTooltip({ ok: false, error: 'not_connected' }, 0),
+  'Claude usage unavailable (Not Connected)',
+  'tooltip when unavailable'
+);
+assertEqual(
+  formatTooltip(
+    {
+      ok: true,
+      session: { percent: 82, resetAt: 90 * 60000 },
+      weekly: { percent: 77, resetAt: null },
+      fetchedAt: 0,
+    },
+    3 * 60000
+  ),
+  'Claude\nSession 82% · resets 1h27m\nWeekly 77%\nUpdated 3m ago',
+  'tooltip summary'
 );
 
 print('PASS');

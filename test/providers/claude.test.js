@@ -213,6 +213,83 @@ async function main() {
   assertEqual(result.error, 'unexpected_response', 'fetchUsage surfaces unexpected_response');
   assertEqual(unexpectedWritten, false, 'unexpected_response is never cached');
 
+  // extra_usage: alternate spend shape is normalized when "spend" is absent
+  let euNormalized = normalizeUsageResponse({
+    five_hour: { utilization: 1, resets_at: null },
+    extra_usage: {
+      is_enabled: false,
+      monthly_limit: 2000,
+      used_credits: 2033,
+      decimal_places: 2,
+      disabled_reason: 'org_level_disabled_until',
+    },
+  });
+  assertEqual(euNormalized.spending.monthlySpend, 20.33, 'extra_usage credits scaled by decimal_places');
+  assertEqual(euNormalized.spending.monthlyCap, 20, 'extra_usage monthly_limit scaled');
+  assertEqual(euNormalized.spending.enabled, false, 'extra_usage enabled flag mapped');
+  assertEqual(euNormalized.spending.disabledReason, 'org_level_disabled_until', 'extra_usage disabled reason mapped');
+
+  // throttle: a recent API call blocks the next network call, stale cache is served
+  let throttledHttp = false;
+  result = await fetchUsage({
+    now: 100000,
+    cacheTtlMs: 60000,
+    minApiIntervalMs: 60000,
+    throttlePath: '/unused',
+    credentialsPath: '/unused',
+    lockPath: '/unused',
+    httpClient: { get: async () => { throttledHttp = true; return { status: 200, body: '{}' }; } },
+    readCacheFn: () => ({ data: { ok: true, session: { percent: 4 } }, writtenAt: 99000, stale: true }),
+    writeCacheFn: () => {},
+    getValidCredentialsFn: async () => ({ credentials: { accessToken: 'x' }, error: null }),
+    readLastApiCallFn: () => 99000,
+    isThrottledFn: (last, n, min) => n - last < min,
+  });
+  assertEqual(throttledHttp, false, 'throttle blocks the network call');
+  assertEqual(result.session.percent, 4, 'stale cache served while throttled');
+  assertEqual(result.stale, true, 'throttled cache result marked stale');
+  assertEqual(result.fetchedAt, 99000, 'fetchedAt reflects cache write time');
+
+  // throttle: records the call time on a real network fetch
+  let recordedAt = null;
+  result = await fetchUsage({
+    now: 500000,
+    cacheTtlMs: 60000,
+    minApiIntervalMs: 60000,
+    throttlePath: '/unused',
+    credentialsPath: '/unused',
+    lockPath: '/unused',
+    httpClient: { get: async () => ({ status: 200, body: JSON.stringify({ five_hour: { utilization: 8, resets_at: null } }) }) },
+    readCacheFn: () => null,
+    writeCacheFn: () => {},
+    getValidCredentialsFn: async () => ({ credentials: { accessToken: 'x' }, error: null }),
+    readLastApiCallFn: () => null,
+    writeLastApiCallFn: (p, n) => { recordedAt = n; },
+    isThrottledFn: () => false,
+  });
+  assertEqual(recordedAt, 500000, 'API call time recorded before the fetch');
+  assertEqual(result.fetchedAt, 500000, 'fresh fetch stamps fetchedAt with now');
+
+  // throttle: force bypasses the guard
+  let forcedThroughHttp = false;
+  result = await fetchUsage({
+    now: 100000,
+    force: true,
+    cacheTtlMs: 60000,
+    minApiIntervalMs: 60000,
+    throttlePath: '/unused',
+    credentialsPath: '/unused',
+    lockPath: '/unused',
+    httpClient: { get: async () => { forcedThroughHttp = true; return { status: 200, body: JSON.stringify({ five_hour: { utilization: 2, resets_at: null } }) }; } },
+    readCacheFn: () => ({ data: { ok: true, session: { percent: 1 } }, writtenAt: 99000, stale: false }),
+    writeCacheFn: () => {},
+    getValidCredentialsFn: async () => ({ credentials: { accessToken: 'x' }, error: null }),
+    readLastApiCallFn: () => 99999,
+    writeLastApiCallFn: () => {},
+    isThrottledFn: () => true,
+  });
+  assertEqual(forcedThroughHttp, true, 'force bypasses the throttle guard');
+
   print('PASS');
 }
 
