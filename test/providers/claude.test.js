@@ -117,4 +117,49 @@ result = await fetchUsage({
 });
 assertEqual(result, { ok: false, stale: false, error: 'network_error' }, 'HTTP failure status with no cache yields failure result');
 
+// I5: force bypasses a fresh cache hit and goes to the network
+let forceCalledHttp = false;
+result = await fetchUsage({
+  now: 1000,
+  cacheTtlMs: 60000,
+  force: true,
+  credentialsPath: '/unused',
+  lockPath: '/unused',
+  httpClient: {
+    get: async () => {
+      forceCalledHttp = true;
+      return { status: 200, body: JSON.stringify({ five_hour: { utilization: 55, resets_at: null } }) };
+    },
+  },
+  readCacheFn: () => ({ data: { ok: true, stale: false, session: { percent: 1 } }, stale: false }),
+  writeCacheFn: () => {},
+  getValidCredentialsFn: async () => ({ credentials: { access_token: 'x' }, error: null }),
+});
+assertEqual(forceCalledHttp, true, 'force bypasses fresh cache hit and calls http');
+assertEqual(result.session.percent, 55, 'force fetch result used instead of cached value');
+
+// I9: unrecognized response shape produces a diagnosable error, not a silent 0% state
+let unexpected = normalizeUsageResponse({ some_unrelated_field: 123 });
+assertEqual(
+  unexpected,
+  { ok: false, stale: false, error: 'unexpected_response' },
+  'unrecognized response shape reported as unexpected_response'
+);
+
+let unexpectedWritten = false;
+result = await fetchUsage({
+  now: 1000,
+  cacheTtlMs: 60000,
+  credentialsPath: '/unused',
+  lockPath: '/unused',
+  httpClient: {
+    get: async () => ({ status: 200, body: JSON.stringify({ some_unrelated_field: 123 }) }),
+  },
+  readCacheFn: () => null,
+  writeCacheFn: () => { unexpectedWritten = true; },
+  getValidCredentialsFn: async () => ({ credentials: { access_token: 'x' }, error: null }),
+});
+assertEqual(result.error, 'unexpected_response', 'fetchUsage surfaces unexpected_response');
+assertEqual(unexpectedWritten, false, 'unexpected_response is never cached');
+
 print('PASS');

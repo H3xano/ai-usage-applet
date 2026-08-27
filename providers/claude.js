@@ -37,6 +37,15 @@ export function normalizeUsageResponse(json) {
     };
   }
 
+  const hasRecognizedField =
+    Boolean(json.five_hour) ||
+    Boolean(json.seven_day) ||
+    Boolean(json.extra_usage) ||
+    Object.keys(json).some((key) => key.startsWith('seven_day_') && key !== 'seven_day');
+  if (!hasRecognizedField) {
+    return { ok: false, stale: false, error: 'unexpected_response' };
+  }
+
   return result;
 }
 
@@ -48,33 +57,40 @@ export async function fetchUsage(deps) {
     httpClient,
     now,
     cacheTtlMs = 60000,
+    force = false,
     readCacheFn = readCache,
     writeCacheFn = writeCache,
     getValidCredentialsFn = getValidCredentials,
   } = deps;
 
-  const cached = readCacheFn(cachePath, cacheTtlMs, now);
-  if (cached && !cached.stale) {
-    return cached.data;
-  }
-
-  const { credentials, error } = await getValidCredentialsFn(credentialsPath, lockPath, httpClient, now);
-  if (!credentials) {
-    if (cached) return { ...cached.data, stale: true, error };
-    return { ok: false, stale: false, error };
-  }
-
   try {
-    const res = await httpClient.get(USAGE_ENDPOINT, { Authorization: `Bearer ${credentials.access_token}` });
-    if (res.status < 200 || res.status >= 300) {
-      throw new Error(`usage request failed: ${res.status}`);
+    const cached = readCacheFn(cachePath, cacheTtlMs, now);
+    if (!force && cached && !cached.stale) {
+      return cached.data;
     }
-    const json = JSON.parse(res.body);
-    const result = normalizeUsageResponse(json);
-    writeCacheFn(cachePath, result, now);
-    return result;
+
+    const { credentials, error } = await getValidCredentialsFn(credentialsPath, lockPath, httpClient, now);
+    if (!credentials) {
+      if (cached) return { ...cached.data, stale: true, error };
+      return { ok: false, stale: false, error };
+    }
+
+    try {
+      const res = await httpClient.get(USAGE_ENDPOINT, { Authorization: `Bearer ${credentials.access_token}` });
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(`usage request failed: ${res.status}`);
+      }
+      const json = JSON.parse(res.body);
+      const result = normalizeUsageResponse(json);
+      if (result.ok) {
+        writeCacheFn(cachePath, result, now);
+      }
+      return result;
+    } catch (e) {
+      if (cached) return { ...cached.data, stale: true, error: 'network_error' };
+      return { ok: false, stale: false, error: 'network_error' };
+    }
   } catch (e) {
-    if (cached) return { ...cached.data, stale: true, error: 'network_error' };
     return { ok: false, stale: false, error: 'network_error' };
   }
 }
