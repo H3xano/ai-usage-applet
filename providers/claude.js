@@ -1,0 +1,79 @@
+import { readCache, writeCache } from '../lib/cache.js';
+import { getValidCredentials } from '../lib/credentials.js';
+
+const USAGE_ENDPOINT = 'https://api.anthropic.com/api/oauth/usage';
+
+function parseIso(s) {
+  return s ? Date.parse(s) : null;
+}
+
+export function normalizeUsageResponse(json) {
+  const result = { ok: true, stale: false };
+
+  if (json.five_hour) {
+    result.session = { percent: json.five_hour.utilization, resetAt: parseIso(json.five_hour.resets_at) };
+  }
+  if (json.seven_day) {
+    result.weekly = { percent: json.seven_day.utilization, resetAt: parseIso(json.seven_day.resets_at) };
+  }
+
+  const perModel = [];
+  for (const [key, value] of Object.entries(json)) {
+    if (key.startsWith('seven_day_') && key !== 'seven_day') {
+      perModel.push({
+        name: key.slice('seven_day_'.length),
+        percent: value.utilization,
+        resetAt: parseIso(value.resets_at),
+      });
+    }
+  }
+  if (perModel.length) result.perModel = perModel;
+
+  if (json.extra_usage) {
+    result.spending = {
+      monthlySpend: json.extra_usage.monthly_spend_usd,
+      prepaidBalance: json.extra_usage.prepaid_balance_usd,
+      monthlyCap: json.extra_usage.monthly_cap_usd,
+    };
+  }
+
+  return result;
+}
+
+export async function fetchUsage(deps) {
+  const {
+    credentialsPath,
+    lockPath,
+    cachePath,
+    httpClient,
+    now,
+    cacheTtlMs = 60000,
+    readCacheFn = readCache,
+    writeCacheFn = writeCache,
+    getValidCredentialsFn = getValidCredentials,
+  } = deps;
+
+  const cached = readCacheFn(cachePath, cacheTtlMs, now);
+  if (cached && !cached.stale) {
+    return cached.data;
+  }
+
+  const { credentials, error } = await getValidCredentialsFn(credentialsPath, lockPath, httpClient, now);
+  if (!credentials) {
+    if (cached) return { ...cached.data, stale: true, error };
+    return { ok: false, stale: false, error };
+  }
+
+  try {
+    const res = await httpClient.get(USAGE_ENDPOINT, { Authorization: `Bearer ${credentials.access_token}` });
+    const json = JSON.parse(res.body);
+    const result = normalizeUsageResponse(json);
+    writeCacheFn(cachePath, result, now);
+    return result;
+  } catch (e) {
+    if (cached) return { ...cached.data, stale: true, error: 'network_error' };
+    return { ok: false, stale: false, error: 'network_error' };
+  }
+}
+
+export const provider = { id: 'claude', label: 'Claude', fetchUsage };
