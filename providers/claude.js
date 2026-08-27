@@ -19,7 +19,7 @@ export function normalizeUsageResponse(json) {
 
   const perModel = [];
   for (const [key, value] of Object.entries(json)) {
-    if (key.startsWith('seven_day_') && key !== 'seven_day') {
+    if (key.startsWith('seven_day_') && key !== 'seven_day' && value && typeof value === 'object') {
       perModel.push({
         name: key.slice('seven_day_'.length),
         percent: value.utilization,
@@ -66,6 +66,9 @@ export async function fetchUsage(deps) {
 
   try {
     const res = await httpClient.get(USAGE_ENDPOINT, { Authorization: `Bearer ${credentials.access_token}` });
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`usage request failed: ${res.status}`);
+    }
     const json = JSON.parse(res.body);
     const result = normalizeUsageResponse(json);
     writeCacheFn(cachePath, result, now);

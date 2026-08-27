@@ -19,6 +19,10 @@ let minimal = normalizeUsageResponse({});
 assertEqual(minimal.session, undefined, 'missing session omitted, not crashed');
 assertEqual(minimal.perModel, undefined, 'missing per-model omitted');
 
+let nullModel = normalizeUsageResponse({ seven_day_opus: null });
+assertEqual(nullModel.ok, true, 'null-valued per-model field does not throw');
+assertEqual(nullModel.perModel, undefined, 'null-valued per-model field omitted');
+
 // fetchUsage: cache hit skips network entirely
 let calledHttp = false;
 let calledCreds = false;
@@ -84,5 +88,33 @@ result = await fetchUsage({
 assertEqual(result.session.percent, 3, 'stale cache data returned');
 assertEqual(result.stale, true, 'marked stale');
 assertEqual(result.error, 'network_error', 'network error recorded');
+
+// fetchUsage: non-2xx HTTP status treated as failure, falls back to stale cache
+result = await fetchUsage({
+  now: 1000,
+  cacheTtlMs: 60000,
+  credentialsPath: '/unused',
+  lockPath: '/unused',
+  httpClient: { get: async () => ({ status: 500, body: '{}' }) },
+  readCacheFn: () => ({ data: { ok: true, stale: false, session: { percent: 9 } }, stale: true }),
+  writeCacheFn: () => {},
+  getValidCredentialsFn: async () => ({ credentials: { access_token: 'x' }, error: null }),
+});
+assertEqual(result.session.percent, 9, 'stale cache data returned on HTTP failure status');
+assertEqual(result.stale, true, 'marked stale on HTTP failure status');
+assertEqual(result.error, 'network_error', 'HTTP failure status recorded as network_error');
+
+// fetchUsage: non-2xx HTTP status with no cache returns failure result, not a false success
+result = await fetchUsage({
+  now: 1000,
+  cacheTtlMs: 60000,
+  credentialsPath: '/unused',
+  lockPath: '/unused',
+  httpClient: { get: async () => ({ status: 401, body: '{}' }) },
+  readCacheFn: () => null,
+  writeCacheFn: () => {},
+  getValidCredentialsFn: async () => ({ credentials: { access_token: 'x' }, error: null }),
+});
+assertEqual(result, { ok: false, stale: false, error: 'network_error' }, 'HTTP failure status with no cache yields failure result');
 
 print('PASS');
